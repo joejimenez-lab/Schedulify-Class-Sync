@@ -300,7 +300,8 @@ const toGCalStamp = (datePart: string, time: { hour: number; minute: number }) =
 const buildGoogleCalendarUrl = (
   evt: EventDraft,
   timezone: string,
-  globalStartDate: string
+  globalStartDate: string,
+  globalEndDate: string
 ): string | null => {
   const baseStart = evt.start_date?.trim() || globalStartDate.trim();
   if (!baseStart) return null;
@@ -324,6 +325,26 @@ const buildGoogleCalendarUrl = (
   const details = detailsParts.join("\n") || "Added from Schedulify Class Sync";
   const location = evt.location?.trim() || "";
   const tz = (timezone || "UTC").trim() || "UTC";
+  const recurrenceDays: string[] = [];
+  (evt.days || []).forEach((day) => {
+    const normalized = normalizeDay(day);
+    if (normalized && !recurrenceDays.includes(normalized)) {
+      recurrenceDays.push(normalized);
+    }
+  });
+
+  let recurParam = "";
+  if (recurrenceDays.length) {
+    const rruleParts = ["FREQ=WEEKLY", `BYDAY=${recurrenceDays.join(",")}`];
+    const untilRaw = evt.end_date?.trim() || globalEndDate.trim();
+    if (untilRaw) {
+      const sanitized = untilRaw.replace(/[^0-9]/g, "");
+      if (/^\d{8}$/.test(sanitized)) {
+        rruleParts.push(`UNTIL=${sanitized}`);
+      }
+    }
+    recurParam = `&recur=${encodeURIComponent(`RRULE:${rruleParts.join(";")}`)}`;
+  }
 
   return (
     "https://calendar.google.com/calendar/render?action=TEMPLATE" +
@@ -332,6 +353,7 @@ const buildGoogleCalendarUrl = (
     `&location=${encodeURIComponent(location)}` +
     `&dates=${startStamp}/${endStamp}` +
     `&ctz=${encodeURIComponent(tz)}`
+    + recurParam
   );
 };
 
@@ -729,7 +751,7 @@ export default function HomePage() {
           </div>
           <div className="event-list">
             {events.map((evt, index) => {
-              const gcalUrl = buildGoogleCalendarUrl(evt, timezone, startDate);
+              const gcalUrl = buildGoogleCalendarUrl(evt, timezone, startDate, endDate);
               return (
                 <div key={`evt-${index}`} className="event-row">
                   <div className="event-row__header">
