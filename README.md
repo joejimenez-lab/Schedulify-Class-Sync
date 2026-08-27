@@ -1,163 +1,70 @@
-# Schedulify-Class-Sync
-# Schedule OCR → Calendar
+# Schedulify Class Sync
 
-Turn class schedule screenshots into clean calendar events. Upload a PNG/JPG/PDF, let **Gemini Vision** extract the rows, tweak anything in the table, then download a single `.ics` file you can import into Google/Apple/Outlook.
+Upload a class-schedule image or PDF, review Gemini's extracted classes, and download an `.ics` calendar file for Google Calendar, Apple Calendar, or Outlook.
 
----
+## How it works
 
-## ✨ What it does
+1. The browser uploads a PNG, JPG, WEBP, or PDF (up to 10 MB).
+2. The FastAPI backend sends that file directly to Gemini 2.5 Flash with a strict JSON schema.
+3. The backend validates class titles, days, times, and any visible term dates.
+4. You review and edit the events, set any missing term dates, and download a recurring `.ics` file.
 
-* Upload **PNG/JPG/PDF** schedule screenshots
-* **Gemini Vision → structured classes** (multi‑class, lecture/lab supported)
-* Per‑row **days, times, start/end dates** (will infer a range if it sees one)
-* **Review & edit** in a simple table before exporting
-* **Export `.ics`** with weekly recurrence (BYDAY, UNTIL)
+Gemini does visual schedule extraction directly; this project does not run a separate OCR or Ollama service.
 
----
+## Run with Docker
 
-## 🏗️ Architecture
-
-```
-frontend (Next.js/React)
-   └── Upload → Show table → Download .ics
-backend (FastAPI, Python)
-   ├── llm_gemini.py     # Gemini Vision extraction + JSON parsing
-   ├── parser.py         # normalize days/times
-   ├── ics.py            # ICS generator
-   └── ocr.py            # optional Tesseract hint (if installed)
-```
-
-**Data contract:**
-
-```json
-{
-  "events": [
-    {
-      "title": "CIS 2840 - Data Structures",
-      "days": ["MO","WE"],
-      "start_time": "13:00",
-      "end_time": "14:30",
-      "start_date": "2025-01-21",
-      "end_date": "2025-05-16",
-      "location": "Salazar Hall 232",
-      "instructor": "M. Alvarez",
-      "notes": "Section 01",
-      "termLabel": "Spring 2025"
-    }
-  ],
-  "timezone": "America/Los_Angeles"
-}
-```
-
----
-
-## 📁 Folder structure (start here)
-
-```
-schedule-ocr/
-├─ README.md
-├─ .env.example
-├─ backend/
-│  ├─ pyproject.toml
-│  ├─ uvicorn.ini
-│  └─ app/
-│     ├─ main.py              # FastAPI app + routes
-│     ├─ ocr.py               # optional Tesseract OCR hint
-│     ├─ parser.py            # day/time normalization
-│     ├─ llm_gemini.py        # Gemini Vision extraction
-│     ├─ schema.py            # Pydantic models
-│     └─ ics.py               # ICS generator
-├─ frontend/
-│  ├─ package.json
-│  ├─ next.config.js
-│  ├─ app/
-│  │  └─ page.tsx            # upload + table + actions
-│  └─ styles/
-│     └─ globals.css
-└─ docs/
-   └─ samples/               # sample screenshots for testing
-```
-
-## 🔧 Prerequisites
-
-* **Python 3.10+**
-* **Node 18+** (PNPM or npm)
-* **Google Generative AI API key** (Gemini 2.0 Flash or similar, with vision)
-* Optional: **Tesseract OCR** if you want to experiment with OCR hints (`brew install tesseract` or `sudo apt-get install tesseract-ocr`)
-
----
-
-## 🧪 Quick start (local dev)
+Create `backend/.env` from the example and add your Google AI Studio key:
 
 ```bash
-# Backend (FastAPI + Gemini Vision)
-cd backend
-python -m venv .venv && source .venv/bin/activate
-pip install -U pip && pip install -e .
-
-# backend/.env (required)
-cat > .env <<'EOF'
-GEMINI_API_KEY=your_key_here        # or set GOOGLE_API_KEY
-DEFAULT_TIMEZONE=America/Los_Angeles
-EOF
-
-uvicorn app.main:app --reload --port 8000   # health check: http://localhost:8000/health
-# (optional) Validate your key: python -m backend.tests.test_env
-
-# Frontend (Next.js)
-cd ../frontend
-pnpm install   # or npm install
-
-# frontend/.env.local
-cat > .env.local <<'EOF'
-NEXT_PUBLIC_API_BASE=http://localhost:8000
-DEFAULT_TIMEZONE=America/Los_Angeles
-EOF
-
-pnpm dev       # or npm run dev, opens http://localhost:3000
+cp .env.example backend/.env
 ```
 
-Grab a sample from `docs/samples/` and drop it in. Edit any rows, set the term start/end, and download `schedule.ics`.
+Then start the app:
 
----
+```bash
+docker compose up --build
+```
 
-## 🔑 Environment reference
+Open http://localhost:8080. The health endpoint is http://localhost:8080/api/health.
+
+## Local development
+
+Terminal 1:
+
+```bash
+cd backend
+python -m venv .venv
+source .venv/bin/activate
+pip install -e .
+cp ../.env.example .env
+uvicorn app.main:app --reload --port 8000
+```
+
+Terminal 2:
+
+```bash
+cd frontend
+cp .env.local.example .env.local
+npm ci
+npm run dev
+```
+
+Open http://localhost:3000.
+
+## Environment
 
 Backend (`backend/.env`):
 
-```
-GEMINI_API_KEY=sk-...        # or GOOGLE_API_KEY
+```dotenv
+GEMINI_API_KEY=your_google_ai_studio_key
+GEMINI_MODEL=gemini-2.5-flash-lite
 DEFAULT_TIMEZONE=America/Los_Angeles
 ```
 
 Frontend (`frontend/.env.local`):
 
+```dotenv
+NEXT_PUBLIC_API_BASE=http://localhost:8000
 ```
-NEXT_PUBLIC_API_BASE=http://localhost:8000   # point at your FastAPI server
-DEFAULT_TIMEZONE=America/Los_Angeles
-```
 
-Notes:
-- The backend picks the timezone from the request, otherwise `DEFAULT_TIMEZONE`, otherwise UTC.
-- The ICS builder needs both a start and end date; if Gemini doesn’t find them, enter them manually before downloading.
-
----
-
-## 🛣️ Roadmap
-
-* Table‑grid detector (column bucketing for Mon–Fri grids)
-* Visual overlays of detected blocks (confidence)
-* Term presets (Fall/Spring templates)
-* Idempotent Google imports (skip duplicates)
-
----
-
-## 📝 License
-
-MIT (change as you prefer).
-
----
-
-## 🙌 Contributing
-
-PRs welcome! Share sample screenshots in `docs/samples/` to improve parsers.
+`GEMINI_MODEL` is optional; `gemini-2.5-flash-lite` is the default for fast schedule extraction.

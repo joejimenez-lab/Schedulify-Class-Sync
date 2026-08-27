@@ -6,19 +6,28 @@ from datetime import date
 from typing import List, Optional, Tuple
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from dotenv import load_dotenv
+import pytz
 
 from .schema import EventRow, ExtractResponse, ICSRequest
-from .llm_gemini import extract_from_image
+from .llm_gemini import GeminiExtractionError, GeminiTimeoutError, extract_from_file
 from .parser import from_gemini_json
-from .build_calendar import infer_range
 from .ics import build_ics
 
 load_dotenv()  # load .env at startup
 
 app = FastAPI(title="Schedulify Class Sync (Backend)")
+
+SUPPORTED_MIME_TYPES = {
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "application/pdf",
+}
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 app.add_middleware(
     CORSMiddleware,
@@ -33,7 +42,12 @@ app.add_middleware(
 
 
 def _resolve_timezone(tz_name: Optional[str]) -> str:
-    return tz_name or os.environ.get("DEFAULT_TIMEZONE") or "UTC"
+    timezone = tz_name or os.environ.get("DEFAULT_TIMEZONE") or "UTC"
+    try:
+        pytz.timezone(timezone)
+    except pytz.UnknownTimeZoneError as exc:
+        raise HTTPException(status_code=400, detail=f"Unknown timezone: {timezone}") from exc
+    return timezone
 
 
 def _apply_global_dates(
@@ -81,6 +95,22 @@ def _stream_ics(data: bytes, filename: str = "schedule.ics") -> StreamingRespons
     return StreamingResponse(io.BytesIO(data), headers=headers, media_type="text/calendar")
 
 
+def _model_dates(events: List[EventRow], raw: dict) -> Tuple[Optional[date], Optional[date]]:
+    starts = [event.start_date for event in events if event.start_date]
+    ends = [event.end_date for event in events if event.end_date]
+    raw_start = raw.get("term_start_date")
+    raw_end = raw.get("term_end_date")
+    try:
+        inferred_start = date.fromisoformat(raw_start) if raw_start else None
+    except ValueError:
+        inferred_start = None
+    try:
+        inferred_end = date.fromisoformat(raw_end) if raw_end else None
+    except ValueError:
+        inferred_end = None
+    return inferred_start or (min(starts) if starts else None), inferred_end or (max(ends) if ends else None)
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -91,33 +121,29 @@ async def extract_gemini(
     start_date: Optional[date] = Form(None),
     end_date: Optional[date] = Form(None),
     timezone: Optional[str] = Form(None),
-    include_heuristic_hint: Optional[bool] = Form(None),
 ):
-    if not file.content_type or not file.content_type.startswith(("image/", "application/pdf")):
-        raise HTTPException(status_code=400, detail="Please upload an image file (png/jpg/pdf).")
+    mime_type = (file.content_type or "").lower()
+    if mime_type not in SUPPORTED_MIME_TYPES:
+        raise HTTPException(status_code=400, detail="Upload a PNG, JPG, WEBP, or PDF file.")
 
-    image_bytes = await file.read()
-    raw = extract_from_image(image_bytes)
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="The uploaded file is empty.")
+    if len(file_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Files must be 10 MB or smaller.")
+    try:
+        raw = await run_in_threadpool(extract_from_file, file_bytes, mime_type)
+    except GeminiTimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
+    except GeminiExtractionError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
     events = from_gemini_json(raw)
     tz = _resolve_timezone(timezone)
-
     events = _apply_global_dates(events, start_date, end_date)
 
-    has_start = bool(start_date) or any(ev.start_date for ev in events)
-    has_end = bool(end_date) or any(ev.end_date for ev in events)
-    needs_dates = not (has_start and has_end)
-
-    inferred_start = None
-    inferred_end = None
-    if start_date or end_date:
-        inferred_start, inferred_end, _ = infer_range(start_date, end_date, tz)
-    else:
-        event_starts = [ev.start_date for ev in events if ev.start_date]
-        event_ends = [ev.end_date for ev in events if ev.end_date]
-        if event_starts:
-            inferred_start = min(event_starts)
-        if event_ends:
-            inferred_end = max(event_ends)
+    inferred_start, inferred_end = _model_dates(events, raw)
+    needs_dates = not ((start_date or inferred_start) and (end_date or inferred_end))
 
     note = None
     if needs_dates:
@@ -132,29 +158,7 @@ async def extract_gemini(
         note=note,
     )
 
-@app.post("/extract-to-ics")
-async def extract_to_ics(
-    file: UploadFile = File(...),
-    start_date: Optional[date] = Form(None),
-    end_date: Optional[date] = Form(None),
-    timezone: Optional[str] = Form(None),
-):
-    # 1) extract
-    image_bytes = await file.read()
-    raw = extract_from_image(image_bytes)
-    events = from_gemini_json(raw)
-    events = _apply_global_dates(events, start_date, end_date)
-    tz = _resolve_timezone(timezone)
-    start, end = _resolve_date_range(events, start_date, end_date)
-    # 3) build ICS
-    try:
-        ics_bytes = build_ics(events, tz, start, end)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return _stream_ics(ics_bytes)
-
 @app.post("/ics")
-@app.post("/make-ics")
 async def make_ics(payload: ICSRequest):
     events = _apply_global_dates(payload.events, payload.start_date, payload.end_date)
     tz = _resolve_timezone(payload.timezone)

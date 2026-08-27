@@ -2,14 +2,14 @@ from __future__ import annotations
 from typing import List, Optional
 from datetime import date
 import re
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 WEEKDAY_ALIASES = {
     "m": 0, "mon": 0, "monday": 0,
     "mo": 0,
     "t": 1, "tu": 1, "tue": 1, "tues": 1, "tuesday": 1,
     "w": 2, "wed": 2, "wednesday": 2,
-    "th": 3, "thu": 3, "thur": 3, "thurs": 3, "thursday": 3,
+    "r": 3, "th": 3, "thu": 3, "thur": 3, "thurs": 3, "thursday": 3,
     "f": 4, "fri": 4, "friday": 4,
     "sa": 5, "sat": 5, "saturday": 5,
     "su": 6, "sun": 6, "sunday": 6,
@@ -117,12 +117,12 @@ class EventRow(BaseModel):
             raise ValueError("time is required")
         return normalize_time_string(value)
 
+    @model_validator(mode="after")
+    def _end_after_start(self) -> "EventRow":
+        if self.end_time <= self.start_time:
+            raise ValueError("end_time must be after start_time")
+        return self
 
-class ExtractRequest(BaseModel):
-    timezone: Optional[str] = None
-    start_date: Optional[date] = None
-    end_date: Optional[date] = None
-    include_heuristic_hint: Optional[bool] = None
 
 class ExtractResponse(BaseModel):
     events: List[EventRow]

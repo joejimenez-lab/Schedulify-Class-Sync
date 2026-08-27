@@ -4,8 +4,6 @@ from typing import List, Optional
 from uuid import uuid4
 import pytz
 from icalendar import Calendar, Event
-from dateutil.rrule import rrule, WEEKLY
-
 from .schema import EventRow, DAY_CODE_TO_INDEX
 
 def _first_occurrence_on_or_after(start_date: date, weekday: int) -> date:
@@ -46,39 +44,40 @@ def build_ics(
         sh, sm = _parse_hhmm(row.start_time)
         eh, em = _parse_hhmm(row.end_time)
 
-        for code in row.days:
-            weekday = DAY_CODE_TO_INDEX.get(code)
-            if weekday is None:
-                continue
+        valid_days = [code for code in row.days if code in DAY_CODE_TO_INDEX]
+        first_dates = [
+            _first_occurrence_on_or_after(event_start, DAY_CODE_TO_INDEX[code])
+            for code in valid_days
+        ]
+        first_dates = [first for first in first_dates if first <= event_end]
+        if not first_dates:
+            continue
 
-            first = _first_occurrence_on_or_after(event_start, weekday)
-            if first > event_end:
-                continue
+        first = min(first_dates)
+        dtstart = tz.localize(datetime(first.year, first.month, first.day, sh, sm))
+        dtend = tz.localize(datetime(first.year, first.month, first.day, eh, em))
 
-            dtstart = tz.localize(datetime(first.year, first.month, first.day, sh, sm))
-            dtend = tz.localize(datetime(first.year, first.month, first.day, eh, em))
-
-            ev = Event()
-            ev.add("uid", f"{uuid4()}@schedulify")
-            ev.add("dtstamp", datetime.utcnow())
-            ev.add("summary", row.title or "Class")
-            if row.location:
-                ev.add("location", row.location)
-            desc = []
-            if row.instructor:
-                desc.append(f"Instructor: {row.instructor}")
-            if row.notes:
-                desc.append(row.notes)
-            if row.termLabel:
-                desc.append(f"Term: {row.termLabel}")
-            if desc:
-                ev.add("description", "\n".join(desc))
-            ev.add("dtstart", dtstart)
-            ev.add("dtend", dtend)
-            until_dt = tz.localize(
-                datetime(event_end.year, event_end.month, event_end.day, 23, 59, 59)
-            ).astimezone(pytz.utc)
-            ev.add("rrule", {"freq": "weekly", "byday": code, "until": until_dt})
-            cal.add_component(ev)
+        ev = Event()
+        ev.add("uid", f"{uuid4()}@schedulify")
+        ev.add("dtstamp", datetime.utcnow())
+        ev.add("summary", row.title or "Class")
+        if row.location:
+            ev.add("location", row.location)
+        desc = []
+        if row.instructor:
+            desc.append(f"Instructor: {row.instructor}")
+        if row.notes:
+            desc.append(row.notes)
+        if row.termLabel:
+            desc.append(f"Term: {row.termLabel}")
+        if desc:
+            ev.add("description", "\n".join(desc))
+        ev.add("dtstart", dtstart)
+        ev.add("dtend", dtend)
+        until_dt = tz.localize(
+            datetime(event_end.year, event_end.month, event_end.day, 23, 59, 59)
+        ).astimezone(pytz.utc)
+        ev.add("rrule", {"freq": "weekly", "byday": valid_days, "until": until_dt})
+        cal.add_component(ev)
 
     return cal.to_ical()

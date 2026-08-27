@@ -1,15 +1,12 @@
 from __future__ import annotations
-from typing import List
-from .schema import ClassBlock, EventRow, WEEKDAY_ALIASES
 import re
+from typing import Any, List
 
-COMPACT_DAY_SEQUENCES = [
-    ("th", "th"),
-    ("tu", "tu"),
-    ("su", "su"),
-    ("sa", "sa"),
-    ("mo", "mo"),
-]
+from pydantic import ValidationError
+
+from .schema import ClassBlock, EventRow, WEEKDAY_ALIASES
+
+COMPACT_DAY_SEQUENCES = ("th", "tu", "su", "sa", "mo")
 
 def _expand_compact(token: str) -> List[int]:
     """Split strings like 'TuTh' or 'MWF' into weekday indices."""
@@ -19,9 +16,9 @@ def _expand_compact(token: str) -> List[int]:
     while i < len(s):
         matched = False
         # prioritize digraphs such as Th, Tu, Sa, Su
-        for pattern, alias in COMPACT_DAY_SEQUENCES:
+        for pattern in COMPACT_DAY_SEQUENCES:
             if s.startswith(pattern, i):
-                idx = WEEKDAY_ALIASES.get(alias)
+                idx = WEEKDAY_ALIASES.get(pattern)
                 if idx is not None:
                     indices.append(idx)
                 i += len(pattern)
@@ -38,14 +35,15 @@ def _expand_compact(token: str) -> List[int]:
 
 def normalize_days(day_tokens: List[str]) -> List[int]:
     out: List[int] = []
-    for token in day_tokens:
-        t = token.strip().lower()
-        if not t:
-            continue
-        if t in WEEKDAY_ALIASES:
-            out.append(WEEKDAY_ALIASES[t])
-            continue
-        out.extend(_expand_compact(t))
+    for raw_token in day_tokens:
+        for token in re.split(r"[,\s/]+", raw_token):
+            t = token.strip().lower()
+            if not t:
+                continue
+            if t in WEEKDAY_ALIASES:
+                out.append(WEEKDAY_ALIASES[t])
+                continue
+            out.extend(_expand_compact(t))
 
     # de-duplicate, keep order
     seen = set()
@@ -56,7 +54,7 @@ def normalize_days(day_tokens: List[str]) -> List[int]:
             ordered.append(i)
     return ordered
 
-def from_gemini_json(data) -> List[EventRow]:
+def from_gemini_json(data: Any) -> List[EventRow]:
     """
     Accepts any of:
       - [{"title":..., "days":..., "start_time":..., ...}, ...]
@@ -88,7 +86,7 @@ def from_gemini_json(data) -> List[EventRow]:
             days_field = item["day"]
 
         if isinstance(days_field, str):
-            day_tokens = [days_field]
+            day_tokens = re.split(r"[,\s/]+", days_field)
         elif isinstance(days_field, list):
             tokens = []
             for d in days_field:
@@ -102,18 +100,31 @@ def from_gemini_json(data) -> List[EventRow]:
             # Skip entries with no parsed days (likely noise)
             continue
 
-        block = ClassBlock(
-            title=(item.get("title") or "Class").strip(),
-            days=days,
-            start_time=item.get("start_time") or "09:00",
-            end_time=item.get("end_time") or "10:00",
-            location=(item.get("location") or None) or None,
-            instructor=(item.get("instructor") or None) or None,
-            notes=(item.get("notes") or None) or None,
-        )
+        title = item.get("title")
+        start_time = item.get("start_time")
+        end_time = item.get("end_time")
+        if not all(isinstance(value, str) and value.strip() for value in (title, start_time, end_time)):
+            continue
+
+        try:
+            block = ClassBlock(
+                title=title.strip(),
+                days=days,
+                start_time=start_time,
+                end_time=end_time,
+                location=(item.get("location") or None) or None,
+                instructor=(item.get("instructor") or None) or None,
+                notes=(item.get("notes") or None) or None,
+            )
+        except ValidationError:
+            continue
 
         event = block.to_event().model_copy(
-            update={"termLabel": item.get("termLabel") or None}
+            update={
+                "start_date": item.get("start_date") or None,
+                "end_date": item.get("end_date") or None,
+                "termLabel": item.get("termLabel") or None,
+            }
         )
         events.append(event)
 
