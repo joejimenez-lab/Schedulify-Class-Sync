@@ -504,10 +504,15 @@ export default function HomePage() {
       });
       if (!response.ok) {
         const body = await response.text();
-        let message = body;
+        let message = "";
         try {
-          message = JSON.parse(body)?.detail || body;
+          message = JSON.parse(body)?.detail || "";
         } catch {}
+        if (!message) {
+          message = response.status === 413
+            ? "This file is too large. Choose a file that is 10 MB or smaller."
+            : `Extraction failed (${response.status}). Please try again.`;
+        }
         throw new Error(message || `Extraction failed (${response.status}).`);
       }
 
