@@ -1,3 +1,5 @@
+from datetime import date
+
 from app.parser import from_gemini_json, normalize_days
 from app.schema import INDEX_TO_DAY_CODE
 
@@ -38,5 +40,16 @@ def test_parser_preserves_dates_and_rejects_incomplete_events():
     assert events[0].days == ["TU", "TH"]
     assert events[0].start_time == "09:30"
     assert events[0].end_time == "10:45"
-    assert str(events[0].start_date) == "2026-01-12"
-    assert str(events[0].end_date) == "2026-05-01"
+    assert events[0].start_date == date(2026, 1, 12)
+    assert events[0].end_date == date(2026, 5, 1)
+
+
+def test_unknown_day_labels_do_not_create_phantom_meetings():
+    assert normalize_days(["TBA", "online", "arranged"]) == []
+    assert _codes(normalize_days(["MoWeFr", "TuTh"])) == ["MO", "WE", "FR", "TU", "TH"]
+
+
+def test_invalid_times_or_dates_do_not_discard_other_classes():
+    valid = {"title": "Studio", "days": ["FR"], "start_time": "10:00", "end_time": "11:30"}
+    invalid = [dict(valid, end_time="09:30"), dict(valid, start_date="not a date")]
+    assert [event.title for event in from_gemini_json(invalid + [valid])] == ["Studio"]

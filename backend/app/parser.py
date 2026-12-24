@@ -4,9 +4,9 @@ from typing import Any, List
 
 from pydantic import ValidationError
 
-from .schema import ClassBlock, EventRow, WEEKDAY_ALIASES
+from .schema import EventRow, INDEX_TO_DAY_CODE, WEEKDAY_ALIASES
 
-COMPACT_DAY_SEQUENCES = ("th", "tu", "su", "sa", "mo")
+COMPACT_DAY_SEQUENCES = ("th", "tu", "su", "sa", "mo", "we", "fr")
 
 def _expand_compact(token: str) -> List[int]:
     """Split strings like 'TuTh' or 'MWF' into weekday indices."""
@@ -18,9 +18,7 @@ def _expand_compact(token: str) -> List[int]:
         # prioritize digraphs such as Th, Tu, Sa, Su
         for pattern in COMPACT_DAY_SEQUENCES:
             if s.startswith(pattern, i):
-                idx = WEEKDAY_ALIASES.get(pattern)
-                if idx is not None:
-                    indices.append(idx)
+                indices.append(WEEKDAY_ALIASES[pattern])
                 i += len(pattern)
                 matched = True
                 break
@@ -28,8 +26,10 @@ def _expand_compact(token: str) -> List[int]:
             continue
         ch = s[i]
         idx = WEEKDAY_ALIASES.get(ch)
-        if idx is not None:
-            indices.append(idx)
+        if idx is None:
+            # Do not reinterpret TBA, online, etc. as fragments of day names.
+            return []
+        indices.append(idx)
         i += 1
     return indices
 
@@ -107,25 +107,21 @@ def from_gemini_json(data: Any) -> List[EventRow]:
             continue
 
         try:
-            block = ClassBlock(
+            event = EventRow(
                 title=title.strip(),
-                days=days,
+                days=[INDEX_TO_DAY_CODE[day] for day in days],
                 start_time=start_time,
                 end_time=end_time,
-                location=(item.get("location") or None) or None,
-                instructor=(item.get("instructor") or None) or None,
-                notes=(item.get("notes") or None) or None,
+                location=item.get("location") or None,
+                instructor=item.get("instructor") or None,
+                notes=item.get("notes") or None,
+                start_date=item.get("start_date") or None,
+                end_date=item.get("end_date") or None,
+                termLabel=item.get("termLabel") or None,
             )
         except ValidationError:
             continue
 
-        event = block.to_event().model_copy(
-            update={
-                "start_date": item.get("start_date") or None,
-                "end_date": item.get("end_date") or None,
-                "termLabel": item.get("termLabel") or None,
-            }
-        )
         events.append(event)
 
     return events
